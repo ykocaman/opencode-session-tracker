@@ -15,6 +15,7 @@ import {
   logDebug
 } from "./telegram";
 import { localRunStatus, localSessionTitle, pendingForms, pendingPermissions } from "./core/ctx";
+import { createPermissionNotifier } from "./core/permissionNotify";
 import { pendingQuestions, permissionRequests, qfMap } from "./core/context";
 import { leaderInterval, setLeaderInterval } from "./core/runtime";
 import { computeStatus, reconcileStaleStatuses } from "./core/status";
@@ -236,22 +237,38 @@ export default Plugin.define({
       clearQuestionFlow(payload?.id, payload?.sessionID);
     });
 
-    onEvent("permission.asked", (payload) => {
-      if (!payload?.sessionID) return;
-      updateStatusSafe(payload.sessionID, "perm");
-      const permId = payload.id;
-      const shortId = registerPermissionRequest(payload.sessionID, permId);
-      const title = localSessionTitle(payload.sessionID) || payload.sessionID.slice(0, 8);
-      const desc = payload.message
-        || (payload.action ? `${payload.action}: ${(payload.resources || []).join(', ')}` : 'Approve action?');
+    // Delayed + deduped: auto-accepted permissions are replied to instantly
+    // and must not ping Telegram (issue #2).
+    const permInfo = new Map<string, any>();
+    const permNotifier = createPermissionNotifier((permId) => {
+      const req = permissionRequests.entries().find(([, r]) => r.permId === permId);
+      if (!req) return; // already answered
+      const [shortId, { sessionId }] = req;
+      const title = localSessionTitle(sessionId) || sessionId.slice(0, 8);
+      const p = permInfo.get(permId);
+      permInfo.delete(permId);
+      const desc = p?.message
+        || (p?.action ? `${p.action}: ${(p.resources || []).join(', ')}` : 'Approve action?');
       notifyTelegram(`🔐 **Permission Requested**\nSeans \`${title}\` is asking for permission.\n\n${desc}`.slice(0, 1000), [
         { text: "✅ Allow", callback_data: `perm_allow_${shortId}` },
         { text: "❌ Deny", callback_data: `perm_deny_${shortId}` }
       ]);
     });
 
+    onEvent("permission.asked", (payload) => {
+      if (!payload?.sessionID || !payload?.id) return;
+      const permId = payload.id;
+      if (permissionRequests.entries().some(([, r]) => r.permId === permId)) return; // duplicate event
+      updateStatusSafe(payload.sessionID, "perm");
+      registerPermissionRequest(payload.sessionID, permId);
+      permInfo.set(permId, payload);
+      permNotifier.asked(permId);
+    });
+
     onEvent("permission.replied", (payload) => {
       if (!payload?.sessionID) return;
+      permNotifier.replied(payload.requestID);
+      permInfo.delete(payload.requestID);
       for (const [shortId, req] of permissionRequests.entries()) {
         if (req.permId === payload.requestID) permissionRequests.delete(shortId);
       }
