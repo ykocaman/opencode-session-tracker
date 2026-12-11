@@ -4,7 +4,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { STATE_DIR, LOCK_FILE, INSTANCE_ID, apiRef } from './runtime';
+import { STATE_DIR, LOCK_FILE, INSTANCE_ID, apiRef, logError } from './runtime';
 
 const LOCK_TTL_MS = 15000;
 const LOCK_PID_CHECK_EVERY = 15;
@@ -70,6 +70,10 @@ export function electLeader(now: number): boolean {
 
 // --- Presence heartbeats ---
 
+const HEARTBEAT_INTERVAL_MS = 5000;
+let lastHeartbeatAt = 0;
+let lastHeartbeatDir = '';
+
 function heartbeatPath(dir: string): string {
   const hash = crypto.createHash('sha1').update(dir).digest('hex').slice(0, 12);
   return path.join(STATE_DIR, `heartbeat-${hash}.json`);
@@ -81,13 +85,19 @@ export function updateActiveProjects() {
     dir = apiRef?.data?.location?.default?.()?.directory || '';
   } catch {}
   if (!dir) return;
+  // Readers treat a heartbeat as fresh for 45s, so writing every tick (1s)
+  // only burns disk. 5s keeps a 9x margin and survives long ticks.
+  const now = Date.now();
+  if (dir === lastHeartbeatDir && now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) return;
+  lastHeartbeatDir = dir;
+  lastHeartbeatAt = now;
   const target = heartbeatPath(dir);
   const tmp = `${target}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify({ dir, pid: process.pid, timestamp: Date.now() }));
     fs.renameSync(tmp, target);
   } catch (e) {
-    console.error('[Telegram] Failed to write heartbeat:', e);
+    logError('heartbeat', e);
   }
 }
 

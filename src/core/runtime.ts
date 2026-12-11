@@ -37,18 +37,45 @@ export function logDebug(_msg: string) {
 }
 
 export const LOG_FILE = path.join(STATE_DIR, 'session-tracker.log');
-const LOG_MAX_BYTES = 1024 * 1024;
+// Hard cap on disk use: 256 KB live file + one rotated copy (512 KB total).
+const LOG_MAX_BYTES = 256 * 1024;
+// A dead socket retries every second; identical failures are logged once per
+// window instead of flooding both opencode's log and this file.
+const LOG_DEDUPE_MS = 5 * 60_000;
+const LOG_MAX_KEYS = 100;
+const LOG_LINE_MAX = 400;
+
+type LogThrottle = { ts: number; suppressed: number };
+const logThrottle: Map<string, LogThrottle> =
+  RT.logThrottle || (RT.logThrottle = new Map());
 
 /**
  * Errors inside the TUI process never reach a log file (opencode swallows
  * plugin stderr), so a silently dead Telegram bot leaves no trace. Append to
  * a rotating file next to the state so failures are diagnosable after the
- * fact.
+ * fact. Throttled so a failing poll loop cannot grow the file without bound.
  */
 export function logError(scope: string, err: unknown) {
   const detail = (err as any)?.stack || (err as any)?.message || String(err);
+  const firstLine = String(detail).split('\n')[0];
+  const key = `${scope}|${firstLine}`;
+  const now = Date.now();
+  const prev = logThrottle.get(key);
+  if (prev && now - prev.ts < LOG_DEDUPE_MS) {
+    prev.suppressed++;
+    return;
+  }
+  const suppressed = prev?.suppressed || 0;
+  if (logThrottle.size >= LOG_MAX_KEYS) {
+    for (const [k, v] of logThrottle) {
+      if (now - v.ts >= LOG_DEDUPE_MS) logThrottle.delete(k);
+    }
+    if (logThrottle.size >= LOG_MAX_KEYS) logThrottle.clear();
+  }
+  logThrottle.set(key, { ts: now, suppressed: 0 });
+  const note = suppressed > 0 ? ` (+${suppressed} similar suppressed)` : '';
   try {
-    console.error(`[${scope}]`, detail);
+    console.error(`[${scope}]`, detail, note);
   } catch {}
   try {
     try {
@@ -56,7 +83,8 @@ export function logError(scope: string, err: unknown) {
         fs.renameSync(LOG_FILE, `${LOG_FILE}.1`);
       }
     } catch {}
-    fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} [${scope}] ${detail}\n`);
+    const line = firstLine.slice(0, LOG_LINE_MAX);
+    fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} [${scope}] ${line}${note}\n`);
   } catch {}
 }
 

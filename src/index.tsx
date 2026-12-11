@@ -62,7 +62,6 @@ export default Plugin.define({
     try {
       initTelegram(ctx);
     } catch (e: any) {
-      console.error("Telegram init error:", e);
       logError('telegram:init', e);
     }
 

@@ -9,7 +9,7 @@
 // replays are impossible and nothing is silently lost. Every failure on
 // a user-visible path is reported via reportError -> leader -> Telegram.
 import crypto from 'crypto';
-import { apiRef } from './runtime';
+import { apiRef, logError } from './runtime';
 import { storeGet, storeSet } from './store';
 import { workdir, navigateHome, navigateSession } from './ctx';
 import { pendingQuestions, updateCurrentSessionId, buildPromptOpts } from './context';
@@ -91,7 +91,7 @@ export interface QueueError {
 export function reportError(action: string, err: any) {
   const detail = String(err?.message || err || 'unknown error').slice(0, 300);
   storeSet('syncError', { action, detail, timestamp: Date.now() } satisfies QueueError);
-  console.error(`[session-tracker] ${action} failed: ${detail}`);
+  logError(`queue:${action}`, detail);
 }
 
 export function takeSyncError(): QueueError | null {

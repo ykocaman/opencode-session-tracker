@@ -1,5 +1,5 @@
 import fs from 'fs';
-import { bot, apiRef } from '../core/runtime';
+import { bot, apiRef, logError } from '../core/runtime';
 import { getPromptStatusPath } from '../core/status';
 import { buildMessageWithHeaderAndFooter, buildStatusFromParts, escapeHtml, formatDuration, toMs } from './formatters';
 import { localRunStatus, unwrapSessionList, sortMessagesAsc } from '../core/ctx';
@@ -289,7 +289,7 @@ export function startTailTracking(
       if (isFinal) editMessageDirectly(finalMsg);
       else scheduleEdit(finalMsg);
     } catch (err) {
-      console.error('[Telegram] Tail polling interval error:', err);
+      logError('telegram:tail', err);
     }
   }, POLL_INTERVAL_MS);
 }
