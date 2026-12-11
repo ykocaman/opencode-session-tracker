@@ -13,11 +13,15 @@ import path from 'path';
 import os from 'os';
 import TelegramBot from 'node-telegram-bot-api';
 
-export const INSTANCE_ID = crypto.randomUUID();
-
 const G = globalThis as any;
 G.__stRuntime = G.__stRuntime || {};
 const RT = G.__stRuntime;
+
+// Process-stable identity. Deriving this per module evaluation broke hot
+// reload: the reloaded module got a new UUID, so it could never own the
+// lock the previous module instance kept refreshing and never reached
+// startTelegramBot for the surviving (possibly dead) bot.
+export const INSTANCE_ID: string = RT.instanceId || (RT.instanceId = crypto.randomUUID());
 
 export const STATE_DIR = path.join(os.homedir(), '.cache', 'opencode-session-tracker');
 try {
@@ -30,6 +34,30 @@ export const LEGACY_STATE_FILE = path.join(STATE_DIR, 'session-tracker.json');
 
 export function logDebug(_msg: string) {
   // Disabled in production
+}
+
+export const LOG_FILE = path.join(STATE_DIR, 'session-tracker.log');
+const LOG_MAX_BYTES = 1024 * 1024;
+
+/**
+ * Errors inside the TUI process never reach a log file (opencode swallows
+ * plugin stderr), so a silently dead Telegram bot leaves no trace. Append to
+ * a rotating file next to the state so failures are diagnosable after the
+ * fact.
+ */
+export function logError(scope: string, err: unknown) {
+  const detail = (err as any)?.stack || (err as any)?.message || String(err);
+  try {
+    console.error(`[${scope}]`, detail);
+  } catch {}
+  try {
+    try {
+      if (fs.statSync(LOG_FILE).size > LOG_MAX_BYTES) {
+        fs.renameSync(LOG_FILE, `${LOG_FILE}.1`);
+      }
+    } catch {}
+    fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} [${scope}] ${detail}\n`);
+  } catch {}
 }
 
 // --- Surviving state (mirrored to globalThis) ---

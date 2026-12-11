@@ -6,7 +6,7 @@
 // dedupe), so a TUI restart can never replay a consumed job.
 import {
   apiRef, bot, isLeader, setIsLeader, leaderInterval, setLeaderInterval,
-  bindSetup, TelegramConfig,
+  bindSetup, TelegramConfig, setBot, logError,
 } from '../core/runtime';
 import { storeGet, storeSet, setTelegramStatus, cleanupStaleCacheFiles } from '../core/store';
 import { electLeader, updateActiveProjects } from '../core/leader';
@@ -20,8 +20,64 @@ import { closeExternallyAnsweredQuestions } from './forms';
 const QUESTION_CHECK_EVERY = 30;
 const ERROR_FLUSH_STAMP_KEY = 'lastSyncErrorTimestamp';
 
+// Polling is silent when it dies: after a network drop / sleep / 409 the bot
+// object stays on globalThis, so `if (!bot)` never fires again. Watch it.
+const PROBE_INTERVAL_MS = 60_000;
+const PROBE_TIMEOUT_MS = 15_000;
+const MAX_PROBE_FAILURES = 2;
+
 let loopRunning = false;
 let tick = 0;
+let restartInFlight = false;
+let lastProbeAt = 0;
+let probeFailures = 0;
+
+/** Tear down the current bot and build a fresh polling one, off the shared state. */
+async function restartTelegramBot(reason: string) {
+  if (restartInFlight) return;
+  restartInFlight = true;
+  try {
+    const old = bot;
+    logError('telegram:restart', new Error(reason));
+    setBot(null);
+    try {
+      await (old as any)?.stopPolling?.({ cancel: true });
+    } catch {}
+    startTelegramBot();
+  } finally {
+    restartInFlight = false;
+  }
+}
+
+/** Liveness probe: polling can report "running" while its socket is dead. */
+async function probeBot() {
+  const target = bot;
+  if (!target) return;
+  let timer: any;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), PROBE_TIMEOUT_MS);
+  });
+  const ok = await Promise.race([
+    target.getMe().then(() => true).catch(() => false),
+    timeout,
+  ]);
+  clearTimeout(timer);
+  if (bot !== target) return; // swapped while probing
+  if (ok) {
+    probeFailures = 0;
+    return;
+  }
+  if (!bot?.isPolling?.()) {
+    void restartTelegramBot('getMe failed and polling is not running');
+    return;
+  }
+  probeFailures++;
+  logError('telegram:probe', new Error(`getMe failed (${probeFailures}/${MAX_PROBE_FAILURES})`));
+  if (probeFailures >= MAX_PROBE_FAILURES) {
+    probeFailures = 0;
+    void restartTelegramBot('getMe failed repeatedly');
+  }
+}
 
 async function loop() {
   if (loopRunning) return;
@@ -60,14 +116,17 @@ async function loop() {
     try {
       elected = electLeader(now);
     } catch (e) {
-      console.error('[Telegram] electLeader error:', e);
+      logError('telegram:election', e);
     }
     if (elected) {
       if (!isLeader) {
         setIsLeader(true);
         startTelegramBot();
       } else if (!bot) {
-        startTelegramBot();
+        if (!restartInFlight) startTelegramBot();
+      } else if (!bot.isPolling?.()) {
+        // Bot object survived a reload/restart but its polling loop is gone.
+        void restartTelegramBot('polling is not running');
       }
     } else if (isLeader) {
       setIsLeader(false);
@@ -75,12 +134,17 @@ async function loop() {
     }
 
     if (isLeader && bot) {
+      // Liveness probe (every ~60s).
+      if (!restartInFlight && now - lastProbeAt >= PROBE_INTERVAL_MS) {
+        lastProbeAt = now;
+        void probeBot();
+      }
       // External answer cleanup (every ~30s).
       if (++tick % QUESTION_CHECK_EVERY === 0) {
         try {
           closeExternallyAnsweredQuestions();
         } catch (e) {
-          console.error('[Telegram] closeExternallyAnsweredQuestions error:', e);
+          logError('telegram:questions', e);
         }
       }
       // Flush execution errors to Telegram (clear-after-send).
@@ -92,11 +156,11 @@ async function loop() {
           clearSyncError();
         }
       } catch (e) {
-        console.error('[Telegram] syncError flush failed:', e);
+        logError('telegram:syncError', e);
       }
     }
   } catch (e) {
-    console.error('[Telegram] loop error:', e);
+    logError('telegram:loop', e);
   } finally {
     loopRunning = false;
   }

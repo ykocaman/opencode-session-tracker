@@ -44,7 +44,12 @@ export function electLeader(now: number): boolean {
     return false;
   }
   const expired = !lockData || now - lockData.timestamp > LOCK_TTL_MS;
-  if (lockData?.id === INSTANCE_ID || expired) {
+  // The lock belongs to this process, possibly written by a module instance
+  // from before a hot reload (different INSTANCE_ID, same pid). Refreshing it
+  // here lets the reloaded module take over the surviving bot instead of
+  // waiting forever for the old instance's interval to die.
+  const ownedByThisProcess = !!lockData && lockData.pid === process.pid;
+  if (lockData?.id === INSTANCE_ID || ownedByThisProcess || expired) {
     try {
       claimLock(now);
     } catch {

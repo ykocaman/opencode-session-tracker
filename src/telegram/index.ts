@@ -15,7 +15,7 @@ export {
   archiveSession,
 } from '../core/status';
 export { triggerSessionsMenuUpdate } from '../core/store';
-export { logDebug } from '../core/runtime';
+export { logDebug, logError } from '../core/runtime';
 
 export { notifyTelegram } from './bot';
 export { initTelegram } from './loop';

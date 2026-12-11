@@ -8,7 +8,7 @@
 import TelegramBot from 'node-telegram-bot-api';
 import {
   bot, setBot, apiRef, allowedUsers, setAllowedUsers, isLeader,
-  loadConfig,
+  loadConfig, logError,
 } from '../core/runtime';
 import { storeSet, storeGet, setTelegramStatus, cleanupStaleCacheFiles } from '../core/store';
 import { registerMessageSession, escapeHtml } from './formatters';
@@ -55,20 +55,27 @@ export function startTelegramBot() {
   if (bot) return;
 
   cleanupStaleCacheFiles();
-  setTelegramStatus('ok');
-  const newBot = new TelegramBot(config.token, {
-    polling: true,
-    // Long-poll requests use a keep-alive socket with no client-side timeout by default.
-    // After a network drop the socket can go stale and hang forever with no
-    // error/retry, silently killing the bot until restart. A request timeout
-    // comfortably above the server-side long-poll wait lets stale sockets get
-    // aborted and the polling loop recover on its own.
-    request: { timeout: 30000 } as any
-  } as TelegramBot.ConstructorOptions);
+  let newBot: TelegramBot;
+  try {
+    newBot = new TelegramBot(config.token, {
+      polling: true,
+      // Long-poll requests use a keep-alive socket with no client-side timeout by default.
+      // After a network drop the socket can go stale and hang forever with no
+      // error/retry, silently killing the bot until restart. A request timeout
+      // comfortably above the server-side long-poll wait lets stale sockets get
+      // aborted and the polling loop recover on its own.
+      request: { timeout: 30000 } as any
+    } as TelegramBot.ConstructorOptions);
+  } catch (e) {
+    setTelegramStatus('failed');
+    logError('telegram:start', e);
+    return;
+  }
   setBot(newBot);
-  newBot.on('polling_error', (e) => console.error('[Telegram] polling error:', e?.message || e));
+  setTelegramStatus('ok');
+  newBot.on('polling_error', (e) => logError('telegram:polling', e));
   newBot.on('error', (e) => {
-    console.error('[Telegram] bot error:', e?.message || e);
+    logError('telegram:bot', e);
     try {
       newBot.stopPolling();
     } catch {}

@@ -12,7 +12,8 @@ import {
   registerPermissionRequest,
   notifyTelegramQuestion,
   notifyTelegram,
-  logDebug
+  logDebug,
+  logError
 } from "./telegram";
 import { localRunStatus, localSessionTitle, pendingForms, pendingPermissions } from "./core/ctx";
 import { createPermissionNotifier } from "./core/permissionNotify";
@@ -62,6 +63,7 @@ export default Plugin.define({
       initTelegram(ctx);
     } catch (e: any) {
       console.error("Telegram init error:", e);
+      logError('telegram:init', e);
     }
 
     const updateStatusSafe = (sessionID: string, baseType?: string) => {
